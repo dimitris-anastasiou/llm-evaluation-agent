@@ -1,40 +1,43 @@
-from typing import List, Any
-from langchain_core.pydantic_v1 import BaseModel, Field
+"""Define validated response schemas for the city example and custom tasks."""
+
+from typing import Annotated
+
+from pydantic import BaseModel, Field, StringConstraints, create_model
+
+__all__ = ['CityRecommendation', 'EvaluationScore', 'Feedback', 'PerformanceEvaluation', 'ProductRecommendation',
+           'create_model']
+
+type Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
-# City recommendation model
 class CityRecommendation(BaseModel):
-    cities: List[str] = Field(description="Name of the city")
+    """City names returned in recommendation order."""
 
-# Evaluation score model
+    cities: list[Name] = Field(min_length=1)
+
+
 class EvaluationScore(BaseModel):
-    score: float = Field(description="Evaluation score")
+    """Overall recommendation fit on a zero to ten scale."""
 
-# Product recommendation model
+    score: float = Field(ge=0, le=10, strict=True)
+
+
 class ProductRecommendation(BaseModel):
-    products: List[str] = Field(description="Names of recommended products")
+    """Product names for a custom recommendation prompt."""
 
-# Performance evaluation model
+    products: list[str]
+
+
 class PerformanceEvaluation(BaseModel):
-    score: float = Field(description="Performance evaluation score")
-    remarks: str = Field(description="Remarks on the performance")
+    """A numeric rating and an explanation."""
 
-# General feedback model
+    score: float
+    remarks: str
+
+
 class Feedback(BaseModel):
-    user_id: str = Field(description="ID of the user providing feedback")
-    comments: str = Field(description="Feedback comments")
-    rating: int = Field(description="Rating out of 5")
+    """User feedback for a custom evaluation prompt."""
 
-# Example of a factory function to create models
-def create_model(model_name: str, **fields: Any) -> BaseModel:
-    """
-    Dynamically creates a Pydantic model based on provided fields.
-    
-    Args:
-        model_name (str): Name of the model to create.
-        fields (Any): Key-value pairs of field names and their types.
-    
-    Returns:
-        BaseModel: A dynamically created Pydantic model.
-    """
-    return BaseModel.construct(name=model_name, **fields)
+    user_id: str
+    comments: str
+    rating: int

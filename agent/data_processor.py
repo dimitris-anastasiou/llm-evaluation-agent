@@ -1,66 +1,118 @@
+"""Load UTF-8 JSON objects and apply caller-supplied transformations."""
+
 import json
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
+from typing import Any
 
-from typing import Any, Dict, List, Callable
+type Payload = dict[str, Any]
 
 
-# Data Processor
+def _load_object(path: str | Path) -> Payload:
+    """
+    Read a single JSON object and identify malformed input by filename.
+
+    Args:
+        path: Source JSON file.
+
+    Returns:
+        The decoded top-level object.
+    """
+    # Include the path because a run reads two independent inputs.
+    try:
+        value = json.loads(Path(path).read_text(encoding='utf-8'))
+    except ValueError as error:
+        raise ValueError(f'{path}: {error}') from error
+
+    # Reject arrays and scalars before passing them to a callback.
+    if not isinstance(value, dict):
+        raise ValueError(f'{path}: expected a JSON object')
+    return value
+
+
+@dataclass(frozen=True)
 class DataProcessor:
-    def __init__(self, data_file_path: str, settings_file_path: str) -> None:
+    """Snapshot each input on first use so both prompts use the same files."""
+
+    data_file_path: str | Path
+    settings_file_path: str | Path
+
+
+    @cached_property
+    def _data(self) -> Payload:
         """
-        Initializes the DataProcessor with paths to the data and user settings files.
+        Read the reference file once per evaluation.
+
+        Returns:
+            The original reference object.
+        """
+        # Capture the records before a potentially long inference call.
+        return _load_object(self.data_file_path)
+
+
+    @cached_property
+    def _settings(self) -> Payload:
+        """
+        Read the preferences once per evaluation.
+
+        Returns:
+            The original settings object.
+        """
+        # Preserve the preferences for the report and both model calls.
+        return _load_object(self.settings_file_path)
+
+
+    def load_data(self) -> Payload:
+        """
+        Read the reference file.
+
+        Returns:
+            The reference data object.
+        """
+        # Isolate the snapshot from callbacks that sort or edit records.
+        return deepcopy(self._data)
+
+
+    def load_user_settings(self) -> Payload:
+        """
+        Read the user preferences.
+
+        Returns:
+            The settings object.
+        """
+        # Keep transformations from changing the evaluation criteria.
+        return deepcopy(self._settings)
+
+
+    def convert_user[T](self, process_function: Callable[[Payload], T]) -> T:
+        """
+        Convert user settings into a prompt or structured input.
 
         Args:
-            data_file_path (str): Path to the JSON file containing the data to be evaluated.
-            settings_file_path (str): Path to the JSON file containing the user-specific settings.
-        """
-        self._data_file_path = data_file_path
-        self._settings_file_path = settings_file_path
-
-    def load_data(self) -> Dict[str, Any]:
-        """
-        Loads the data to be evaluated from the JSON file.
+            process_function: Transformation applied to the settings.
 
         Returns:
-            Dict[str, Any]: The data loaded from the JSON file.
+            The transformed settings.
         """
-        with open(self._data_file_path, "r") as file:
-            data = json.load(file)
-        return data
+        # Let the caller choose the prompt representation.
+        return process_function(self.load_user_settings())
 
-    def load_user_settings(self) -> Dict[str, Any]:
-        """
-        Loads the user-specific prompt settings from the JSON file.
 
-        Returns:
-            Dict[str, Any]: The settings loaded from the JSON file.
+    def convert_response[T](self, process_function: Callable[[Payload, int], T], topn: int) -> T:
         """
-        with open(self._settings_file_path, "r") as file:
-            settings = json.load(file)
-        return settings
-
-    def convert_user(self, process_function: Callable[[dict], str]) -> str:
-        """
-        Converts user settings into a prompt string using a provided processing function.
+        Select reference records for evaluation.
 
         Args:
-            process_function (Callable[[dict], str]): A function that processes the user settings dictionary and returns a string.
+            process_function: Selection function receiving the data and limit.
+            topn: Maximum number of records to select.
 
         Returns:
-            str: The processed user prompt string.
+            The selected records.
         """
-        user_settings = self.load_user_settings()
-        return process_function(user_settings)
-
-    def convert_response(self, process_function: Callable[[dict, int], List[Any]], topn: int) -> List[Any]:
-        """
-        Converts the response data using a provided processing function.
-
-        Args:
-            process_function (Callable[[dict, int], List[Any]]): A function that processes the response data dictionary and returns a list.
-            topn (int): The number of top items to return.
-
-        Returns:
-            List[Any]: The list of top processed items.
-        """
-        response_data = self.load_data()
-        return process_function(response_data, topn)
+        # Prevent negative slicing from silently selecting unintended records.
+        if topn < 1:
+            raise ValueError('topn must be positive')
+        return process_function(self.load_data(), topn)

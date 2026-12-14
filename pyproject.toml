@@ -1,0 +1,36 @@
+[project]
+name = "llm-evaluation-agent"
+version = "0.1.0"
+description = "Generate and evaluate structured recommendations with a local Ollama model."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "httpx>=0.27,<1",
+    "langchain-core>=1.0,<2",
+    "langchain-ollama>=1.0,<2",
+    "ollama>=0.6,<1",
+    "openpyxl>=3.1,<4",
+    "pydantic>=2.10,<3",
+]
+
+[project.scripts]
+llm-evaluate = "agent.run:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["agent"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "pytest-cov>=6,<8", "ruff==0.6.9", "mypy>=1.13,<2", "types-openpyxl"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["agent"]
+patch = ["subprocess"]
