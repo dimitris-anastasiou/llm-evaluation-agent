@@ -1,85 +1,76 @@
-import os
-import pandas as pd
-from agent import Agent
-from agent.data_processor import DataProcessor
-from parsers import CityRecommendation, EvaluationScore
+"""Run the city recommendation example from the command line."""
 
-# Define processing functions
-def process_user_settings(settings: dict) -> str:
-    prompt = (
-        f"The user is interested in {', '.join(settings['user_interests'])}. "
-        f"They prefer a {settings['preferred_climate']} climate with a population range between "
-        f"{settings['population_range']['min']} and {settings['population_range']['max']}. "
-        f"Must-have features include: {', '.join(settings['must_have_features'])}."
+import argparse
+import sys
+from pathlib import Path
+
+from httpx import HTTPError
+from ollama import ResponseError
+
+from .agent import Agent
+from .cities import process_evaluation_data, process_user_settings
+from .data_processor import DataProcessor
+from .parsers import CityRecommendation, EvaluationScore
+from .report import save_results
+
+DEFAULT_MODEL = 'gemma2:9b-instruct-q8_0'
+
+
+def main() -> int:
+    """
+    Generate city recommendations, evaluate them and export both reports.
+
+    Returns:
+        Zero after both exports succeed or one on a runtime failure.
+    """
+    # Resolve the example files relative to the caller's working directory.
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    parser.add_argument('--model', default=DEFAULT_MODEL, help='Installed Ollama model tag')
+    parser.add_argument('--data', type=Path, default=Path('data_to_evaluate/data.json'), help='Reference JSON')
+    parser.add_argument(
+        '--settings', type=Path, default=Path('user-payload/user_prompt_settings.json'), help='User JSON'
     )
-    return prompt
+    parser.add_argument('--top-n', type=int, default=10, help='Maximum number of reference cities')
+    parser.add_argument('--output-dir', type=Path, default=Path('data_to_evaluate'), help='Report directory')
+    args = parser.parse_args()
 
-def process_evaluation_data(data: dict, topn: int) -> list:
-    sorted_data = sorted(data['data'], key=lambda x: x['population'], reverse=True)
-    return [item["city"] for item in sorted_data[:topn]]
+    try:
+        # Validate both files before sending any prompt to Ollama.
+        processor = DataProcessor(args.data, args.settings)
+        preferences = processor.convert_user(process_user_settings)
+        processor.convert_response(process_evaluation_data, args.top_n)
 
-def save_to_csv(data: dict, filename: str) -> None:
-    df = pd.DataFrame(data)
-    df.to_csv(filename, index=False)
-    print(f"Data saved to {filename}")
+        # Ask for recommendations before revealing the reference records.
+        agent = Agent(args.model, processor)
+        recommendations = agent.llm_recommendation(
+            process_user_settings, CityRecommendation, 'Recommend cities for these preferences: {user_input}'
+        )
 
-def save_to_excel(data: dict, filename: str) -> None:
-    df = pd.DataFrame(data)
-    df.to_excel(filename, index=False)
-    print(f"Data saved to {filename}")
+        # Score the actual response against the preferences and selected reference data.
+        score = agent.evaluate(
+            process_evaluation_data,
+            EvaluationScore,
+            'Score the fit of these recommendations: {recommendations}. '
+            'Use the preferences {user_input} and reference cities {data_to_evaluate}. '
+            'Give one overall score from 0 (no fit) to 10 (excellent fit).',
+            args.top_n,
+            recommendations=recommendations,
+        )
+        save_results(args.output_dir, preferences, recommendations, score)
+    except (HTTPError, ConnectionError, ResponseError) as error:
+        print(f'Ollama request failed for {args.model}: {error}', file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as error:
+        print(f'Evaluation failed: {error}', file=sys.stderr)
+        return 1
 
-# Main function
-def main():
-    # Define the directory to save results
-    save_directory = "data_to_evaluate"
-    os.makedirs(save_directory, exist_ok=True)
+    # Report success only after both files have been written.
+    print(preferences)
+    print(f'LLM cities: {", ".join(recommendations.cities)}')
+    print(f'Evaluation score: {score.score}/10')
+    print(f'Reports saved in {args.output_dir}')
+    return 0
 
-    # Initialize the DataProcessor
-    data_processor = DataProcessor(
-        data_file_path=os.path.join(save_directory, "data.json"),
-        settings_file_path="user-payload/user_prompt_setting.json"
-    )
 
-    # Convert user interests and model response using general processing functions
-    user_interests = data_processor.convert_user(process_user_settings)
-    cities_from_model = data_processor.convert_response(process_evaluation_data, topn=10)
-
-    # Initialize the Agent with the specific LLM model
-    agent = Agent(llm_name="gemma2:9b-instruct-q8_0", data_processor=data_processor)
-
-    # Generate LLM recommendations and evaluate them
-    llm_cities = agent.llm_recommendation(
-        process_user_settings=process_user_settings,
-        output_model=CityRecommendation,
-        template="Recommend cities based on {user_input}"
-    )
-    score = agent.evaluate(
-        process_evaluation_data=process_evaluation_data,
-        evaluation_model=EvaluationScore,
-        template="Evaluate the following cities {data_to_evaluate} based on user preferences {user_input}",
-        topn=10
-    )
-
-    # Print the results
-    print(f"User Interests: {user_interests}\nEvaluation score: {score}")
-
-    # Prepare data to save
-    data_to_save = {
-        "User Interests": [user_interests],
-        "LLM Cities": [", ".join(llm_cities)],
-        "Evaluation Score": [score],
-    }
-
-    # Define file paths
-    csv_file_path = os.path.join(save_directory, "llm_evaluation_results.csv")
-    excel_file_path = os.path.join(save_directory, "llm_evaluation_results.xlsx")
-
-    # Save results to a CSV file
-    save_to_csv(data_to_save, csv_file_path)
-
-    # Save results to an Excel file
-    save_to_excel(data_to_save, excel_file_path)
-
-# Run Main function
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    sys.exit(main())
